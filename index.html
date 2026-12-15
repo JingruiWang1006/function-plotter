@@ -3,8 +3,32 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="函数图像绘制器：输入表达式即可绘制函数图像，支持多函数对比、缩放平移、参数滑块与数值分析。">
-<title>函数图像绘制器 · Function Plotter</title>
+<meta name="description" content="函数图像绘制器（Function Plotter）——免费在线画函数图像：输入数学表达式即可出图，支持隐函数（圆、椭圆、心形线）、最多 6 条曲线对比、缩放平移、参数滑块、求导与切线、定积分、零点与极值。纯前端单文件，离线可用，无需注册。">
+<meta name="keywords" content="函数图像绘制器,函数绘制器,函数绘图,在线画函数图像,函数图像,隐函数绘图,求导,定积分,零点,极值,desmos,geogebra">
+<meta name="author" content="王靖睿">
+<meta name="robots" content="index,follow">
+<link rel="canonical" href="https://jingruiwang1006.github.io/function-plotter/">
+<title>函数图像绘制器 · 在线画函数图 / 隐函数 / 求导积分</title>
+<meta property="og:type" content="website">
+<meta property="og:title" content="函数图像绘制器 · Function Plotter">
+<meta property="og:description" content="输入表达式立即出图：隐函数、多曲线对比、缩放平移、参数滑块、求导积分与零点极值。">
+<meta property="og:url" content="https://jingruiwang1006.github.io/function-plotter/">
+<meta property="og:image" content="https://jingruiwang1006.github.io/function-plotter/assets/logo-512.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebApplication",
+  "name": "函数图像绘制器",
+  "alternateName": "Function Plotter",
+  "url": "https://jingruiwang1006.github.io/function-plotter/",
+  "description": "在线函数图像绘制器：支持隐函数、多曲线对比、参数滑块、求导、定积分、零点与极值。",
+  "applicationCategory": "EducationalApplication",
+  "operatingSystem": "Any",
+  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "CNY"},
+  "author": {"@type": "Person", "name": "王靖睿"}
+}
+</script>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSLlh73mlbDlm77lg4/nu5jliLblmagiPgogIDxkZWZzPgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJiZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMyNTYzZWIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjN2MzYWVkIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KCiAgPCEtLSDlupXvvJrlnIbop5LmlrnlnZcgLS0+CiAgPHJlY3Qgd2lkdGg9IjEyOCIgaGVpZ2h0PSIxMjgiIHJ4PSIzMCIgZmlsbD0idXJsKCNiZykiLz4KCiAgPCEtLSDlnZDmoIfovbQgLS0+CiAgPGcgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utb3BhY2l0eT0iMC41NSIgc3Ryb2tlLXdpZHRoPSIzLjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgZmlsbD0ibm9uZSI+CiAgICA8bGluZSB4MT0iOCIgeTE9Ijc0IiB4Mj0iMTE2IiB5Mj0iNzQiLz4KICAgIDxsaW5lIHgxPSI2MiIgeTE9IjExNiIgeDI9IjYyIiB5Mj0iMjQiLz4KICA8L2c+CgogIDwhLS0g6L20566t5aS0IC0tPgogIDxnIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iMC43OCI+CiAgICA8cGF0aCBkPSJNMTIyIDc0IEwxMTEuNSA2OC44IEwxMTEuNSA3OS4yIFoiLz4KICAgIDxwYXRoIGQ9Ik02MiAxMiBMNTYuOCAyMi41IEw2Ny4yIDIyLjUgWiIvPgogIDwvZz4KCiAgPCEtLSDmraPlvKbmm7Lnur/vvJrov4fljp/ngrkgKDYyLDc0Ke+8jOS4gOS4quWujOaVtOWRqOacnyAtLT4KICA8cGF0aCBkPSJNMTYgNzQgQzMyLjcgNDQuNyA0NS4zIDQ0LjcgNjIgNzQgQzc4LjcgMTAzLjMgOTEuMyAxMDMuMyAxMDggNzQiCiAgICAgICAgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjguNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+Cjwvc3ZnPgo=">
 <style>
   :root{
