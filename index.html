@@ -783,6 +783,257 @@ function autoRange(ys){
   return {min: lo - pad, max: hi + pad};
 }
 
+/* =====================================================================
+   隐函数 F(x,y)=0：等值线提取与几何分析（零点、极值）
+   ===================================================================== */
+
+/* 行进方块法：返回所有等值线段 [x1,y1,x2,y2]（数学坐标） */
+function implicitSegments(fn, p, xmin, xmax, ymin, ymax, cols, rows){
+  const dx = (xmax - xmin) / cols;
+  const dy = (ymax - ymin) / rows;
+  const nx = cols + 1;
+  const V = new Float64Array(nx * (rows + 1));
+  for (let j = 0; j <= rows; j++){
+    const y = ymin + j * dy;
+    const base = j * nx;
+    for (let i = 0; i <= cols; i++){
+      let val;
+      try { val = fn(xmin + i * dx, p, y); } catch { val = NaN; }
+      V[base + i] = val;
+    }
+  }
+
+  const segs = [];
+  for (let j = 0; j < rows; j++){
+    const y0 = ymin + j * dy, y1 = y0 + dy;
+    const r0 = j * nx, r1 = (j + 1) * nx;
+    for (let i = 0; i < cols; i++){
+      const x0 = xmin + i * dx, x1 = x0 + dx;
+      const va = V[r0 + i], vb = V[r0 + i + 1], vc = V[r1 + i + 1], vd = V[r1 + i];
+      if (!Number.isFinite(va) || !Number.isFinite(vb) ||
+          !Number.isFinite(vc) || !Number.isFinite(vd)) continue;
+
+      const sa = va > 0, sb = vb > 0, sc = vc > 0, sd = vd > 0;
+      if (sa === sb && sb === sc && sc === sd) continue;
+
+      const pts = [];
+      if (sa !== sb) pts.push([x0 + (x1 - x0) * (0 - va) / (vb - va), y0]);
+      if (sb !== sc) pts.push([x1, y0 + (y1 - y0) * (0 - vb) / (vc - vb)]);
+      if (sc !== sd) pts.push([x1 + (x0 - x1) * (0 - vc) / (vd - vc), y1]);
+      if (sd !== sa) pts.push([x0, y1 + (y0 - y1) * (0 - vd) / (va - vd)]);
+
+      if (pts.length === 2){
+        segs.push([pts[0][0], pts[0][1], pts[1][0], pts[1][1]]);
+      } else if (pts.length === 4){
+        /* 鞍点：四角平均值决定两条曲线如何配对 */
+        if (va + vb + vc + vd > 0){
+          segs.push([pts[0][0], pts[0][1], pts[1][0], pts[1][1]]);
+          segs.push([pts[2][0], pts[2][1], pts[3][0], pts[3][1]]);
+        } else {
+          segs.push([pts[0][0], pts[0][1], pts[3][0], pts[3][1]]);
+          segs.push([pts[1][0], pts[1][1], pts[2][0], pts[2][1]]);
+        }
+      }
+    }
+  }
+  return segs;
+}
+
+/* 把散乱的线段首尾相接成折线。
+   相邻两个格子会各算一次同一条网格边上的交点，浮点值略有差异，
+   所以按 eps 量化成 key 再配对。 */
+function chainSegments(segments, eps){
+  const key = (x, y) => Math.round(x / eps) + "|" + Math.round(y / eps);
+  const ends = segments.map(s => [[s[0], s[1]], [s[2], s[3]]]);
+  const at = new Map();
+  ends.forEach((e, i) => {
+    for (let k = 0; k < 2; k++){
+      const kk = key(e[k][0], e[k][1]);
+      if (!at.has(kk)) at.set(kk, []);
+      at.get(kk).push([i, k]);
+    }
+  });
+
+  const used = new Array(segments.length).fill(false);
+  const chains = [];
+  for (let i = 0; i < segments.length; i++){
+    if (used[i]) continue;
+    used[i] = true;
+    const chain = [ends[i][0].slice(), ends[i][1].slice()];
+    for (const dir of [1, 0]){
+      for (;;){
+        const tip = dir === 1 ? chain[chain.length - 1] : chain[0];
+        const cand = at.get(key(tip[0], tip[1])) || [];
+        let pick = -1, endIdx = 0;
+        for (const [si, k] of cand){
+          if (!used[si]){ pick = si; endIdx = k; break; }
+        }
+        if (pick < 0) break;
+        used[pick] = true;
+        const other = ends[pick][1 - endIdx];
+        if (dir === 1) chain.push(other.slice());
+        else chain.unshift(other.slice());
+      }
+    }
+    chains.push(chain);
+  }
+  return chains;
+}
+
+/* 隐函数与 x 轴的交点。
+   先由等值线段找出穿越点（精确到网格边长），再用牛顿法把 x 精修到解 F(x,0)=0；
+   另外扫描 |F(x,0)| 的局部极小，补上“相切而不穿越”的交点。 */
+function implicitXRoots(fn, p, xmin, xmax, ymin, ymax, cols, rows){
+  const dx = (xmax - xmin) / cols;
+  const h = Math.max(1e-7, dx * 1e-6);
+  const g = x => { try { return fn(x, p, 0); } catch { return NaN; } };
+
+  const roots = [];
+  for (const s of implicitSegments(fn, p, xmin, xmax, ymin, ymax, cols, rows)){
+    const y1 = s[1], y2 = s[3];
+    if (y1 === y2) continue;
+    if ((y1 < 0) === (y2 < 0)) continue;       /* 这段没有穿过 x 轴 */
+    const t = (0 - y1) / (y2 - y1);
+    if (t < 0 || t > 1) continue;
+    roots.push(s[0] + (s[2] - s[0]) * t);
+  }
+
+  const refine = x0 => {
+    let x = x0;
+    for (let k = 0; k < 8; k++){
+      const f = g(x);
+      const d = (g(x + h) - g(x - h)) / (2 * h);
+      if (!Number.isFinite(f) || !Number.isFinite(d) || Math.abs(d) < 1e-14) break;
+      const step = f / d;
+      x -= step;
+      if (Math.abs(step) < 1e-13) break;
+    }
+    return x;
+  };
+  const rootsX = [];
+  for (const r of roots){
+    const x = refine(r);
+    if (Number.isFinite(x) && Number.isFinite(g(x)) && Math.abs(g(x)) < 1e-6) rootsX.push(x);
+  }
+
+  /* 相切：|g| 的局部极小且几乎为 0 */
+  const N = 400;
+  const G = new Array(N + 1);
+  for (let i = 0; i <= N; i++) G[i] = g(xmin + (xmax - xmin) * i / N);
+  for (let i = 1; i < N; i++){
+    const a = Math.abs(G[i - 1]), b = Math.abs(G[i]), c = Math.abs(G[i + 1]);
+    if (!Number.isFinite(b) || !(b <= a && b <= c)) continue;
+    let lo = xmin + (xmax - xmin) * (i - 1) / N;
+    let hi = xmin + (xmax - xmin) * (i + 1) / N;
+    for (let k = 0; k < 60; k++){
+      const m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618;
+      if (Math.abs(g(m1)) < Math.abs(g(m2))) hi = m2; else lo = m1;
+    }
+    const xt = (lo + hi) / 2, gt = Math.abs(g(xt));
+    if (Number.isFinite(gt) && gt < 1e-9 * Math.max(1, a, c)) rootsX.push(xt);
+  }
+
+  rootsX.sort((u, v) => u - v);
+  const out = [];
+  for (const r of rootsX){
+    if (!out.some(v => Math.abs(v - r) < 1e-6)) out.push(r);
+  }
+  return out;
+}
+
+/* 隐函数上 y 的极值：沿曲线找“水平切线”点（F_x = 0 且 F_y ≠ 0）。
+   做法：在等值线段上用 F_x 的变号定位候选，投回曲线后做抛物线拟合精修。 */
+function implicitExtrema(fn, p, xmin, xmax, ymin, ymax, cols, rows){
+  const dx = (xmax - xmin) / cols;
+  const h = Math.max(1e-7, (xmax - xmin) * 1e-6);
+  const fv = (x, y) => { try { return fn(x, p, y); } catch { return NaN; } };
+  const fx = (x, y) => (fv(x + h, y) - fv(x - h, y)) / (2 * h);
+  const fy = (x, y) => (fv(x, y + h) - fv(x, y - h)) / (2 * h);
+
+  const cands = [];
+  for (const s of implicitSegments(fn, p, xmin, xmax, ymin, ymax, cols, rows)){
+    const g1 = fx(s[0], s[1]), g2 = fx(s[2], s[3]);
+    if (!Number.isFinite(g1) || !Number.isFinite(g2)) continue;
+
+    /* 极值点恰好落在网格顶点上时，F_x 会算出 ±1e-17 这类“几乎为 0”的值，
+       直接比较符号会判成“没变号”，所以先给一个零值容差 */
+    const tol = 1e-9 * Math.max(1, Math.abs(g1), Math.abs(g2));
+    const z1 = Math.abs(g1) <= tol, z2 = Math.abs(g2) <= tol;
+    if (z1 || z2){
+      if (!(z1 && z2)) cands.push(z1 ? [s[0], s[1]] : [s[2], s[3]]);
+      continue;
+    }
+    if ((g1 > 0) === (g2 > 0)) continue;           /* F_x 不变号，没有水平切线 */
+    let a = 0, b = 1, ga = g1;
+    for (let k = 0; k < 34; k++){
+      const m = (a + b) / 2;
+      const gm = fx(s[0] + (s[2] - s[0]) * m, s[1] + (s[3] - s[1]) * m);
+      if (!Number.isFinite(gm)) break;
+      if ((ga > 0) === (gm > 0)){ a = m; ga = gm; } else b = m;
+    }
+    const t = (a + b) / 2;
+    cands.push([s[0] + (s[2] - s[0]) * t, s[1] + (s[3] - s[1]) * t]);
+  }
+
+  /* 固定 x，用牛顿法把 y 投回曲线 */
+  const projectY = (x, y0) => {
+    let y = y0;
+    for (let k = 0; k < 12; k++){
+      const F = fv(x, y), Fy = fy(x, y);
+      if (!Number.isFinite(F) || !Number.isFinite(Fy) || Math.abs(Fy) < 1e-14) return NaN;
+      const step = F / Fy;
+      y -= step;
+      if (Math.abs(step) < 1e-14) break;
+    }
+    return y;
+  };
+
+  const out = [];
+  for (const [x0, y0] of cands){
+    let x = x0;
+    let y = projectY(x, y0);
+    if (!Number.isFinite(y)) continue;
+
+    /* 梯度为零的点是尖点（如心形线顶部/底部），不算光滑极值 */
+    const gx = fx(x, y), gy = fy(x, y);
+    if (!Number.isFinite(gx) || !Number.isFinite(gy)) continue;
+    if (Math.abs(gy) < 1e-9 * Math.max(1, Math.abs(gx), Math.abs(gy))) continue;
+
+    /* 抛物线拟合：用 y(x±d) 三点定出顶点，重复两次逐步缩小步长 */
+    let kind = null;
+    for (let iter = 0; iter < 2; iter++){
+      const d = iter === 0 ? Math.max(dx, 1e-4) : Math.max(dx / 8, 1e-6);
+      const ym = projectY(x - d, y), yp = projectY(x + d, y);
+      if (!Number.isFinite(ym) || !Number.isFinite(yp)) break;
+      const den = ym - 2 * y + yp;
+      if (!Number.isFinite(den) || Math.abs(den) < 1e-16) break;
+      const shift = -d * (yp - ym) / (2 * den);
+      /* 顶点必须落在 [x-d, x+d] 内；跑出去说明这三点根本不是极值附近 */
+      if (!(Math.abs(shift) <= d)) break;
+      x += shift;
+      y = projectY(x, y);
+      if (!Number.isFinite(y)) break;
+      kind = den > 0 ? "极小" : "极大";
+    }
+    if (!kind) continue;
+
+    /* 收敛后校验：仍在曲线上、没有跑远、x±d 处的 y 确实都比它大（或都小） */
+    if (Math.abs(fv(x, y)) > 1e-6) continue;
+    if (Math.hypot(x - x0, y - y0) > 3 * Math.max(dx, 1e-4)) continue;
+    const dc = Math.max(dx * 0.5, 1e-4);
+    const ymv = projectY(x - dc, y), ypv = projectY(x + dc, y);
+    if (!Number.isFinite(ymv) || !Number.isFinite(ypv)) continue;
+    if (!(y > ymv && y > ypv) && !(y < ymv && y < ypv)) continue;
+    kind = y > ymv ? "极大" : "极小";
+
+    if (!out.some(o => Math.hypot(o.x - x, o.y - y) < Math.max(1e-6, dx * 0.2))){
+      out.push({x, y, kind});
+    }
+  }
+  out.sort((a, b) => a.x - b.x);
+  return out;
+}
+
 //#endregion core
 
 /* =====================================================================
@@ -1046,76 +1297,72 @@ function drawCurve(f){
   ctx.stroke();
 }
 
-/* 隐函数 F(x,y)=0：行进方块法（marching squares）
-   在画布上铺一层网格，逐格判断四个角的正负号：
-   有正有负说明等值线穿过这一格，再在四条边上线性插值求出交点并连成线段。 */
-function drawImplicit(f){
-  const v = state.view, W = state.W, H = state.H;
-  const cols = Math.max(24, Math.min(420, Math.round(W / 4)));
-  const rows = Math.max(18, Math.min(420, Math.round(H / 4)));
-  const dx = (v.xmax - v.xmin) / cols;
-  const dy = (v.ymax - v.ymin) / rows;
-  const nx = cols + 1;
-  const V = new Float64Array(nx * (rows + 1));
-  const fn = f.comp.f;
-
-  let finite = 0;
-  for (let j = 0; j <= rows; j++){
-    const y = v.ymin + j * dy;
-    const base = j * nx;
-    for (let i = 0; i <= cols; i++){
-      const x = v.xmin + i * dx;
-      let val;
-      try { val = fn(x, state.params, y); } catch { val = NaN; }
-      V[base + i] = val;
-      if (Number.isFinite(val)) finite++;
-    }
-  }
-  if (!finite) return;
-
-  ctx.beginPath();
-  const addSeg = (xa, ya, xb, yb) => {
-    ctx.moveTo(X2P(xa), Y2P(ya));
-    ctx.lineTo(X2P(xb), Y2P(yb));
+/* 隐函数网格尺寸：绘制与分析共用，保证算出来的点和画面上的一致 */
+function implicitGrid(){
+  const cell = 3;
+  return {
+    cols: Math.max(24, Math.min(520, Math.round(state.W / cell))),
+    rows: Math.max(18, Math.min(520, Math.round(state.H / cell)))
   };
+}
 
-  for (let j = 0; j < rows; j++){
-    const y0 = v.ymin + j * dy, y1 = y0 + dy;
-    const r0 = j * nx, r1 = (j + 1) * nx;
-    for (let i = 0; i < cols; i++){
-      const x0 = v.xmin + i * dx, x1 = x0 + dx;
-      const va = V[r0 + i], vb = V[r0 + i + 1], vc = V[r1 + i + 1], vd = V[r1 + i];
-      if (!Number.isFinite(va) || !Number.isFinite(vb) ||
-          !Number.isFinite(vc) || !Number.isFinite(vd)) continue;
+/* 隐函数绘制：等值线段 → 首尾相接 → 用二次贝塞尔平滑描边。
+   逐段单独 stroke 时，每段的圆头端点会在拐点处叠出小疙瘩（心形线边缘的“抖动”就是这么来的）；
+   接成整条折线再一次描边、并以相邻点中点为端点做平滑，边缘就顺了。 */
+function drawImplicit(f){
+  const v = state.view;
+  const {cols, rows} = implicitGrid();
+  const segs = implicitSegments(f.comp.f, state.params, v.xmin, v.xmax, v.ymin, v.ymax, cols, rows);
+  if (!segs.length) return;
 
-      const sa = va > 0, sb = vb > 0, sc = vc > 0, sd = vd > 0;
-      if (sa === sb && sb === sc && sc === sd) continue;   /* 四角同号，曲线不穿这一格 */
+  const dx = (v.xmax - v.xmin) / cols;
+  const chains = chainSegments(segs, Math.max(1e-12, dx * 1e-6));
 
-      const pts = [];
-      if (sa !== sb) pts.push([x0 + (x1 - x0) * (0 - va) / (vb - va), y0]);  /* 上边 */
-      if (sb !== sc) pts.push([x1, y0 + (y1 - y0) * (0 - vb) / (vc - vb)]);  /* 右边 */
-      if (sc !== sd) pts.push([x1 + (x0 - x1) * (0 - vc) / (vd - vc), y1]);  /* 下边 */
-      if (sd !== sa) pts.push([x0, y1 + (y0 - y1) * (0 - vd) / (va - vd)]);  /* 左边 */
-
-      if (pts.length === 2){
-        addSeg(pts[0][0], pts[0][1], pts[1][0], pts[1][1]);
-      } else if (pts.length === 4){
-        /* 鞍点：四角平均值决定两条曲线如何配对，避免连线穿错 */
-        if (va + vb + vc + vd > 0){
-          addSeg(pts[0][0], pts[0][1], pts[1][0], pts[1][1]);
-          addSeg(pts[2][0], pts[2][1], pts[3][0], pts[3][1]);
-        } else {
-          addSeg(pts[0][0], pts[0][1], pts[3][0], pts[3][1]);
-          addSeg(pts[1][0], pts[1][1], pts[2][0], pts[2][1]);
-        }
-      }
+  /* 顶点精修：行进方块给出的交点只精确到网格边，用两步牛顿沿梯度把顶点投到真正的曲线上 */
+  const fv = f.comp.f, pr = state.params;
+  const h = Math.max(1e-7, dx * 1e-7);
+  const refine = (x, y) => {
+    for (let k = 0; k < 2; k++){
+      const F = fv(x, pr, y);
+      if (!Number.isFinite(F)) break;
+      const Fx = (fv(x + h, pr, y) - fv(x - h, pr, y)) / (2 * h);
+      const Fy = (fv(x, pr, y + h) - fv(x, pr, y - h)) / (2 * h);
+      const g2 = Fx * Fx + Fy * Fy;
+      if (!(g2 > 1e-20)) break;
+      const s = F / g2;
+      x -= s * Fx; y -= s * Fy;
+    }
+    return [x, y];
+  };
+  for (const pts of chains){
+    for (let i = 0; i < pts.length; i++){
+      const q = refine(pts[i][0], pts[i][1]);
+      pts[i][0] = q[0]; pts[i][1] = q[1];
     }
   }
+
   ctx.strokeStyle = f.color;
   ctx.lineWidth = 2;
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
-  ctx.stroke();
+
+  for (const pts of chains){
+    if (pts.length < 2) continue;
+    ctx.beginPath();
+    ctx.moveTo(X2P(pts[0][0]), Y2P(pts[0][1]));
+    if (pts.length === 2){
+      ctx.lineTo(X2P(pts[1][0]), Y2P(pts[1][1]));
+    } else {
+      for (let i = 1; i < pts.length - 1; i++){
+        const mx = (pts[i][0] + pts[i + 1][0]) / 2;
+        const my = (pts[i][1] + pts[i + 1][1]) / 2;
+        ctx.quadraticCurveTo(X2P(pts[i][0]), Y2P(pts[i][1]), X2P(mx), Y2P(my));
+      }
+      const last = pts[pts.length - 1];
+      ctx.lineTo(X2P(last[0]), Y2P(last[1]));
+    }
+    ctx.stroke();
+  }
 }
 
 /* 图例（画进画布，导出 PNG 时也带着） */
@@ -1719,11 +1966,18 @@ $("#btnRoots").addEventListener("click", () => {
   const f = targetFn();
   const out = outBox();
   if (!f){ out.innerHTML = "请先输入一个函数。"; return; }
-  /* 隐函数：求它与 x 轴（y=0）的交点，也就是解 F(x,0)=0 */
+  /* 隐函数：求它与 x 轴（y=0）的交点；显式函数：求 f(x)=0 的零点 */
   const implicit = f.kind === "implicit";
   const g = implicit ? (x, p) => f.comp.f(x, p, 0) : f.comp.f;
   const what = implicit ? "与 x 轴的交点" : "零点";
-  const roots = findRoots(g, state.view.xmin, state.view.xmax, state.params);
+  let roots;
+  if (implicit){
+    const gr = implicitGrid();
+    roots = implicitXRoots(f.comp.f, state.params,
+      state.view.xmin, state.view.xmax, state.view.ymin, state.view.ymax, gr.cols, gr.rows);
+  } else {
+    roots = findRoots(g, state.view.xmin, state.view.xmax, state.params);
+  }
   if (!roots.length){
     out.innerHTML = `<span class="warn">在当前视图 x ∈ [${fmtNum(state.view.xmin, 4)}, ${fmtNum(state.view.xmax, 4)}] 内没有找到${what}。</span>`;
     state.marks = []; draw(); return;
@@ -1745,7 +1999,24 @@ $("#btnExtrema").addEventListener("click", () => {
   const f = targetFn();
   const out = outBox();
   if (!f){ out.innerHTML = "请先输入一个函数。"; return; }
-  if (!requireExplicit(f, out, "求极值")) return;
+
+  /* 隐函数：沿曲线找水平切线点（F_x = 0 且 F_y ≠ 0），即 y 的极大/极小 */
+  if (f.kind === "implicit"){
+    const gr = implicitGrid();
+    const ext = implicitExtrema(f.comp.f, state.params,
+      state.view.xmin, state.view.xmax, state.view.ymin, state.view.ymax, gr.cols, gr.rows);
+    if (!ext.length){
+      out.innerHTML = '<span class="warn">在当前视图内没有找到极值点（可能是尖点，或这段曲线没有水平切线）。</span>';
+      state.marks = []; draw(); return;
+    }
+    out.innerHTML = `在曲线上共找到 <b>${ext.length}</b> 个 y 的极值点：<br>` +
+      ext.map(e => `${e.kind}值 <b>${fmtNum(e.y, 6)}</b>　于 (${fmtNum(e.x, 6)}, ${fmtNum(e.y, 6)})`).join("<br>");
+    state.marks = ext.map(e => ({x: e.x, y: e.y, color: f.color, label: `${e.kind} ${fmtNum(e.y, 4)}`}));
+    draw();
+    setMsg(`找到 ${ext.length} 个极值点`);
+    return;
+  }
+
   const ext = findExtrema(f.comp.f, state.view.xmin, state.view.xmax, state.params);
   if (!ext.length){
     out.innerHTML = `<span class="warn">当前视图内没有找到极值点（或函数在这里不光滑）。</span>`;
